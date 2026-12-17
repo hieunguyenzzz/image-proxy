@@ -50,7 +50,7 @@ copies every Cloudinary original into the same bucket at
 `dfgbpib38/image/upload/<public_id>.<format>` — the exact key the proxy looks up for an
 untransformed asset — and `transformLocally()` renders derivatives from it.
 
-Only `e_trim`, `w_N`, `c_limit` and `f_auto` render locally; they are the entire
+Only `e_trim`, `w_N`, `c_limit`, `f_auto`, `q_auto` and the complete pad set (`c_pad` + `w_N` + `h_N`, optional `b_white` / `b_rgb:<hex>`) render locally; they are the entire
 vocabulary of the 136 transform combinations the cache has ever held. Anything else
 falls through to Cloudinary on purpose. Silently ignoring an unrecognised transform
 would cache a wrong render under a correct URL, which is how both previous

@@ -224,8 +224,21 @@ const originalKey = (parsed) => {
 // aspect) must go to Cloudinary rather than be silently dropped: ignoring an
 // unrecognised transform would cache a wrong render under a correct URL, which is
 // exactly how the two previous wrong-bytes incidents happened.
-const LOCAL_TRANSFORMS = /^(e_trim|c_limit|f_auto|q_auto|w_\d+)$/;
-const canRenderLocally = (transforms) => transforms.every(t => LOCAL_TRANSFORMS.test(t));
+//
+// c_pad, h_N and b_<colour> render locally only as the complete pad set (c_pad with
+// both w_N and h_N). h_N alone, or b_ without c_pad, has no local meaning, and
+// dropping it would cache a wrong render under a correct URL, so those go to
+// Cloudinary. Colours are b_white and b_rgb:<3 or 6 hex digits>.
+const LOCAL_TRANSFORMS = /^(e_trim|c_limit|f_auto|q_auto|w_\d+|c_pad|h_\d+|b_white|b_rgb:([0-9a-f]{3}|[0-9a-f]{6}))$/i;
+const PAD_TOKENS = /^(c_pad|h_\d+|b_.+)$/;
+const canRenderLocally = (transforms) => {
+    if (!transforms.every(t => LOCAL_TRANSFORMS.test(t))) return false;
+    const padding = transforms.some(t => PAD_TOKENS.test(t));
+    if (!padding) return true;
+    return transforms.includes('c_pad')
+        && transforms.some(t => /^w_\d+$/.test(t))
+        && transforms.some(t => /^h_\d+$/.test(t));
+};
 
 // Render a derived image from the mirrored original so a cache miss no longer
 // needs Cloudinary. Trim runs as its own pass before the resize, matching the
@@ -257,10 +270,31 @@ const canRenderLocally = (transforms) => transforms.every(t => LOCAL_TRANSFORMS.
 // background and pre-flattening were all measured worse. This only affects renders
 // that Cloudinary would otherwise have produced fresh; entries already cached are
 // served untouched, so nothing currently on the site changes.
+//
+// c_pad (with w_N and h_N) fits the image inside WxH without cropping, centred, and
+// fills the rest with b_<colour>. With b_ set the output is opaque (flatten + contain
+// background), as Cloudinary's is; without b_ the padding is transparent. Like
+// Cloudinary's c_pad it scales up to fit. The source format is kept.
+const padBackground = (transforms) => {
+    const b = transforms.map(t => t.match(/^b_(white|rgb:([0-9a-f]{3}|[0-9a-f]{6}))$/i)).find(Boolean);
+    if (!b) return null;
+    return b[1].toLowerCase() === 'white' ? '#ffffff' : '#' + b[2];
+};
+
 const transformLocally = async (buffer, transforms) => {
     let bytes = buffer;
     if (transforms.includes('e_trim')) {
         bytes = await sharp(bytes, { failOn: 'none' }).trim().toBuffer();
+    }
+    if (transforms.includes('c_pad')) {
+        const w = parseInt(transforms.find(t => /^w_\d+$/.test(t)).slice(2), 10);
+        const h = parseInt(transforms.find(t => /^h_\d+$/.test(t)).slice(2), 10);
+        const bg = padBackground(transforms);
+        let img = sharp(bytes, { failOn: 'none' });
+        if (bg) img = img.flatten({ background: bg });
+        return img
+            .resize({ width: w, height: h, fit: 'contain', position: 'centre', background: bg || { r: 0, g: 0, b: 0, alpha: 0 } })
+            .toBuffer();
     }
     const width = transforms.map(t => t.match(/^w_(\d+)$/)).find(Boolean);
     if (!width) return bytes;
