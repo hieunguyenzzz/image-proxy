@@ -6,5 +6,6 @@ node_modules
 # retired MinIO bucket, so scripts/ stays ignored by default. Track only the
 # scripts that read their credentials from the environment.
 scripts/*
+!scripts/test-local-transforms.js
 !scripts/mirror-cloudinary.js
 !scripts/check-transform-parity.js
