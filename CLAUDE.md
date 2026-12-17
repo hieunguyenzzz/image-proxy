@@ -50,8 +50,11 @@ copies every Cloudinary original into the same bucket at
 `dfgbpib38/image/upload/<public_id>.<format>` — the exact key the proxy looks up for an
 untransformed asset — and `transformLocally()` renders derivatives from it.
 
-Only `e_trim`, `w_N`, `c_limit` and `f_auto` render locally; they are the entire
-vocabulary of the 136 transform combinations the cache has ever held. Anything else
+Only `e_trim`, `w_N`, `c_limit`, `f_auto` and `q_auto` — the entire vocabulary of the 136
+transform combinations the cache has ever held — plus the pad set render locally. The pad
+set (MOB-424) is exactly `c_pad` + `w_N` + `h_N` + `b_white`, optionally with `e_trim` /
+`f_auto` / `q_auto`, never with `c_limit`, w and h at most 4000 (an over-cap pad request
+gets 400, not Cloudinary). Anything else
 falls through to Cloudinary on purpose. Silently ignoring an unrecognised transform
 would cache a wrong render under a correct URL, which is how both previous
 wrong-bytes incidents happened.

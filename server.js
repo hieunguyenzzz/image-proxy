@@ -224,8 +224,29 @@ const originalKey = (parsed) => {
 // aspect) must go to Cloudinary rather than be silently dropped: ignoring an
 // unrecognised transform would cache a wrong render under a correct URL, which is
 // exactly how the two previous wrong-bytes incidents happened.
-const LOCAL_TRANSFORMS = /^(e_trim|c_limit|f_auto|q_auto|w_\d+)$/;
-const canRenderLocally = (transforms) => transforms.every(t => LOCAL_TRANSFORMS.test(t));
+//
+// c_pad, h_N and b_white render locally only as the complete pad set: exactly one each
+// of c_pad, w_N, h_N and b_white (plus optional e_trim / f_auto / q_auto), never with
+// c_limit. h_N alone, b_ without c_pad or c_pad without b_white (a JPG would get black
+// padding) has no safe local meaning, and dropping it would cache a wrong render under
+// a correct URL, so those go to Cloudinary. Matching is case-sensitive on purpose:
+// transformLocally is too, so a mixed-case token must not pass here and get dropped.
+const LOCAL_TRANSFORMS = /^(e_trim|c_limit|f_auto|q_auto|w_\d+|c_pad|h_\d+|b_white)$/;
+const PAD_TOKENS = /^(c_pad|h_\d+|b_.*)$/;
+// Output size is attacker-controlled on a public endpoint (12000x12000 measured ~1 GB
+// RSS), so the pad path is capped. An over-cap pad request is refused with 400, not
+// forwarded to Cloudinary.
+const MAX_PAD_DIMENSION = 4000;
+const isOverCapPad = (transforms) => transforms.includes('c_pad')
+    && transforms.some(t => /^[wh]_(\d+)$/.test(t) && parseInt(t.slice(2), 10) > MAX_PAD_DIMENSION);
+const canRenderLocally = (transforms) => {
+    if (!transforms.every(t => LOCAL_TRANSFORMS.test(t))) return false;
+    if (!transforms.some(t => PAD_TOKENS.test(t))) return true;
+    const count = (re) => transforms.filter(t => re.test(t)).length;
+    return count(/^c_pad$/) === 1 && count(/^w_\d+$/) === 1 && count(/^h_\d+$/) === 1
+        && count(/^b_white$/) === 1 && !transforms.includes('c_limit')
+        && !isOverCapPad(transforms);
+};
 
 // Render a derived image from the mirrored original so a cache miss no longer
 // needs Cloudinary. Trim runs as its own pass before the resize, matching the
@@ -257,10 +278,22 @@ const canRenderLocally = (transforms) => transforms.every(t => LOCAL_TRANSFORMS.
 // background and pre-flattening were all measured worse. This only affects renders
 // that Cloudinary would otherwise have produced fresh; entries already cached are
 // served untouched, so nothing currently on the site changes.
+//
+// c_pad (with w_N, h_N and b_white) fits the image inside WxH without cropping,
+// centred, on a white canvas. flatten + contain background make the output opaque, as
+// Cloudinary's is. Like Cloudinary's c_pad it scales up to fit. The source format is kept.
 const transformLocally = async (buffer, transforms) => {
     let bytes = buffer;
     if (transforms.includes('e_trim')) {
         bytes = await sharp(bytes, { failOn: 'none' }).trim().toBuffer();
+    }
+    if (transforms.includes('c_pad')) {
+        const w = parseInt(transforms.find(t => /^w_\d+$/.test(t)).slice(2), 10);
+        const h = parseInt(transforms.find(t => /^h_\d+$/.test(t)).slice(2), 10);
+        return sharp(bytes, { failOn: 'none' })
+            .flatten({ background: '#ffffff' })
+            .resize({ width: w, height: h, fit: 'contain', position: 'centre', background: '#ffffff' })
+            .toBuffer();
     }
     const width = transforms.map(t => t.match(/^w_(\d+)$/)).find(Boolean);
     if (!width) return bytes;
@@ -318,6 +351,10 @@ app.get('/api/images/*', async (c) => {
 
     const contentType = getContentType(name);
     const parsed = parsePath(imageFile);
+    if (parsed && isOverCapPad(parsed.transforms)) {
+        console.log('rejected over-cap pad request: ' + imageFile.join('/'));
+        return c.text('Requested size too large', 400);
+    }
     const keys = generateKeys(parsed, imageFile);
 
     // Check R2 cache — try all key variants
@@ -425,4 +462,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { parsePath, originalKey, canRenderLocally, transformLocally, buildCloudinaryUrl };
+module.exports = { parsePath, originalKey, canRenderLocally, isOverCapPad, transformLocally, buildCloudinaryUrl };
